@@ -1,0 +1,11 @@
+[project]
+name = "dow-deezer"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "deezer-python>=7.3.0",
+    "deezspot>=1.6",
+    "pyinstaller>=6.20.0",
+]
