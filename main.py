@@ -15,6 +15,7 @@ SEARCH_TYPES = [
     ("Artist", "artist"),
     ("Playlist", "playlist"),
 ]
+SAFE_METHOD_SAVE = 1
 QUALITY_OPTIONS = [
     ("MP3 320", "MP3_320"),
     ("MP3 128", "MP3_128"),
@@ -278,6 +279,7 @@ class DeezerApp:
                         link_track=link,
                         output_dir=download_dir,
                         quality_download=quality,
+                        method_save=SAFE_METHOD_SAVE,
                     )
                     break
                 except Exception as exc:
