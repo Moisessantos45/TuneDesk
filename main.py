@@ -15,6 +15,11 @@ SEARCH_TYPES = [
     ("Artist", "artist"),
     ("Playlist", "playlist"),
 ]
+QUALITY_OPTIONS = [
+    ("MP3 320", "MP3_320"),
+    ("MP3 128", "MP3_128"),
+    ("FLAC", "FLAC"),
+]
 
 
 def load_config() -> dict:
@@ -36,7 +41,7 @@ def save_config(data: dict) -> None:
 
 
 def ensure_download_dir(path: str) -> str:
-    target = Path(path) if path else DEFAULT_DOWNLOAD_DIR
+    target = Path(path).expanduser() if path else DEFAULT_DOWNLOAD_DIR
     target.mkdir(parents=True, exist_ok=True)
     return str(target)
 
@@ -53,6 +58,10 @@ class DeezerApp:
         self.arl_var = StringVar(value=config.get("arl", ""))
         self.query_var = StringVar(value=config.get("last_query", ""))
         self.search_type_var = StringVar(value=config.get("search_type", "track"))
+        quality_value = config.get("quality", "MP3_320")
+        value_to_label = {value: label for label, value in QUALITY_OPTIONS}
+        quality_label = value_to_label.get(quality_value, quality_value)
+        self.quality_var = StringVar(value=quality_label)
         self.download_dir_var = StringVar(
             value=config.get("download_dir", str(DEFAULT_DOWNLOAD_DIR))
         )
@@ -96,11 +105,21 @@ class DeezerApp:
             row=2, column=1, sticky="ew", pady=2
         )
 
+        ttk.Label(form, text="Quality").grid(row=3, column=0, sticky="w", pady=2)
+        quality_menu = ttk.Combobox(
+            form,
+            textvariable=self.quality_var,
+            values=[label for label, _value in QUALITY_OPTIONS],
+            state="readonly",
+            width=12,
+        )
+        quality_menu.grid(row=3, column=1, sticky="w", pady=2)
+
         ttk.Label(form, text="Download to").grid(
-            row=3, column=0, sticky="w", pady=2
+            row=4, column=0, sticky="w", pady=2
         )
         download_row = ttk.Frame(form)
-        download_row.grid(row=3, column=1, sticky="ew", pady=2)
+        download_row.grid(row=4, column=1, sticky="ew", pady=2)
         download_row.columnconfigure(0, weight=1)
         ttk.Entry(download_row, textvariable=self.download_dir_var).grid(
             row=0, column=0, sticky="ew"
@@ -239,24 +258,56 @@ class DeezerApp:
 
         threading.Thread(
             target=self._download_worker,
-            args=(arl, result["id"], download_dir),
+            args=(arl, result["id"], download_dir, self.quality_var.get()),
             daemon=True,
         ).start()
 
-    def _download_worker(self, arl: str, track_id: int, download_dir: str) -> None:
+    def _download_worker(
+        self, arl: str, track_id: int, download_dir: str, quality_label: str
+    ) -> None:
         try:
             if self.login is None or getattr(self.login, "arl", None) != arl:
                 self.login = DeeLogin(arl=arl)
             link = f"https://www.deezer.com/track/{track_id}"
-            self.login.download_trackdee(
-                link_track=link,
-                output_dir=download_dir,
-                quality_download="MP3_320",
-            )
+            requested_quality = self._quality_label_to_value(quality_label)
+            tried = []
+            for quality in self._quality_fallbacks(requested_quality):
+                tried.append(quality)
+                try:
+                    self.login.download_trackdee(
+                        link_track=link,
+                        output_dir=download_dir,
+                        quality_download=quality,
+                    )
+                    break
+                except Exception as exc:
+                    if not self._should_retry_quality(exc, quality, tried):
+                        raise
+            else:
+                raise RuntimeError("Download failed for all available qualities.")
         except Exception as exc:
             self.queue.put(("error", f"Download failed: {exc}"))
             return
         self.queue.put(("status", "Download complete."))
+
+    @staticmethod
+    def _quality_fallbacks(requested_quality: str) -> list[str]:
+        fallback_order = [requested_quality]
+        if requested_quality != "MP3_128":
+            fallback_order.append("MP3_128")
+        return fallback_order
+
+    @staticmethod
+    def _quality_label_to_value(label: str) -> str:
+        quality_map = {label: value for label, value in QUALITY_OPTIONS}
+        return quality_map.get(label, label)
+
+    @staticmethod
+    def _should_retry_quality(exc: Exception, quality: str, tried: list[str]) -> bool:
+        message = str(exc).lower()
+        if "not available in this format" not in message:
+            return False
+        return quality != "MP3_128" and "MP3_128" not in tried
 
     def _poll_queue(self) -> None:
         while not self.queue.empty():
@@ -281,6 +332,7 @@ class DeezerApp:
                 "download_dir": self.download_dir_var.get().strip(),
                 "last_query": self.query_var.get().strip(),
                 "search_type": self.search_type_var.get(),
+                "quality": self._quality_label_to_value(self.quality_var.get()),
             }
         )
         self.root.destroy()
